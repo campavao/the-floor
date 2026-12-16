@@ -68,7 +68,8 @@ export async function normalizeImage(input: Buffer): Promise<NormalizedImage> {
       fit: "inside",
       withoutEnlargement: true,
     })
-    .webp({ quality: LIMITS.storedImageQuality })
+    // Trade a little file size for lower upload CPU, without reducing resolution or quality.
+    .webp({ quality: LIMITS.storedImageQuality, effort: 2 })
     .toBuffer();
 
   const resized = await sharp(buffer).metadata();
