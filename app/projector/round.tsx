@@ -293,12 +293,7 @@ export default function Round({
           break;
         case PROJECTOR_MESSAGE_TYPE.REQUEST_ROUND_STATE: {
           const snapshot = roundBroadcastRef.current;
-          if (!presenterChannelRef.current) {
-            presenterChannelRef.current = new BroadcastChannel(
-              "the-floor-presenter"
-            );
-          }
-          presenterChannelRef.current.postMessage({
+          channel().postMessage({
             type: PRESENTER_MESSAGE_TYPE.SET_CURRENT_ROUND_EXAMPLE,
             category: snapshot.category,
             example: snapshot.example,

@@ -18,14 +18,13 @@ import { useLocalStorage } from "usehooks-ts";
 import Link from "next/link";
 import { resolveFloorClick, type FloorRound } from "../floorBoard";
 import {
-  decideProjectorOpenAction,
   getPresenterPhase,
+  isProjectorHref,
   isStoredObject,
   pendingDuelBannerText,
   postDuelBannerText,
   shouldAcceptRoundExample,
-  shouldClearPostDuelWinner,
-  shouldResetEndGameConfirm,
+  shouldCloseDemoOnCancel,
 } from "../hostUx";
 import { useProjectorPresence } from "../hooks/useProjectorPresence";
 
@@ -140,49 +139,33 @@ export default function PresenterPage({
 
   const channel = new BroadcastChannel("the-floor-projector");
 
-  const readWindowHref = (target: Window | null) => {
-    if (!target || target.closed) return null;
-    try {
-      return target.location.href;
-    } catch {
-      return null;
-    }
-  };
-
   const openProjector = () => {
-    const savedHandleOpen = !!projectorWindow && !projectorWindow.closed;
-    if (savedHandleOpen && projectorWindow) {
+    if (projectorWindow && !projectorWindow.closed) {
       projectorWindow.focus();
       setPopupBlocked(false);
       return;
     }
 
-    // Empty URL looks up the named window without navigating it. Use the same
-    // popup features as a fresh open so a missing projector is not created as
-    // a tab. A later window.open("/projector", "projector") would reload an
-    // in-progress duel.
-    const probed = window.open("", "projector", "fullscreen=yes");
-    const action = decideProjectorOpenAction({
-      popupBlocked: !probed,
-      savedHandleOpen: false,
-      probeHref: readWindowHref(probed),
-    });
-
-    if (action === "blocked" || !probed) {
+    // Empty URL finds an already-open named window without reloading a duel.
+    const popup = window.open("", "projector", "fullscreen=yes");
+    if (!popup) {
       setPopupBlocked(true);
       return;
     }
 
-    if (action === "focus") {
-      probed.focus();
-      setProjectorWindow(probed);
-      setPopupBlocked(false);
-      return;
+    let href = "";
+    try {
+      href = popup.location.href;
+    } catch {
+      href = "";
     }
 
-    probed.location.href = "/projector";
-    probed.focus();
-    setProjectorWindow(probed);
+    if (!isProjectorHref(href)) {
+      popup.location.href = "/projector";
+    }
+
+    popup.focus();
+    setProjectorWindow(popup);
     setPopupBlocked(false);
   };
 
@@ -210,6 +193,7 @@ export default function PresenterPage({
 
   const triggerRandomizer = () => {
     channel.postMessage({ type: PROJECTOR_MESSAGE_TYPE.RANDOMIZER });
+    setPostDuelWinner(null);
   };
 
   const triggerGoBackToFloor = () => {
@@ -222,6 +206,11 @@ export default function PresenterPage({
     channel.postMessage({ type: PROJECTOR_MESSAGE_TYPE.CANCEL_ROUND });
     removeProjectorRound();
     setRoundDetails(undefined);
+
+    if (shouldCloseDemoOnCancel(!!liveGameDetails)) {
+      projectorWindow?.close();
+      setProjectorWindow(null);
+    }
   };
 
   const handleMiniBoardSelect = (piece: FloorData) => {
@@ -362,33 +351,32 @@ export default function PresenterPage({
   }, [mounted, projectorConnected]);
 
   useEffect(() => {
-    if (
-      awaitingWinnerSelectRef.current &&
-      selectedFloorPiece?.person === postDuelWinner
-    ) {
+    if (!postDuelWinner) {
       awaitingWinnerSelectRef.current = false;
+      return;
     }
 
-    if (
-      shouldClearPostDuelWinner({
-        postDuelWinner,
-        selectedPerson: selectedFloorPiece?.person ?? null,
-        hasProjectorRound: !!projectorRound,
-        awaitingWinnerSelect: awaitingWinnerSelectRef.current,
-      })
-    ) {
+    if (projectorRound) {
       awaitingWinnerSelectRef.current = false;
+      setPostDuelWinner(null);
+      return;
+    }
+
+    // Force Win can land before the projector writes the winner as selected.
+    if (awaitingWinnerSelectRef.current) {
+      if (selectedFloorPiece?.person === postDuelWinner) {
+        awaitingWinnerSelectRef.current = false;
+      }
+      return;
+    }
+
+    if (!selectedFloorPiece || selectedFloorPiece.person !== postDuelWinner) {
       setPostDuelWinner(null);
     }
   }, [postDuelWinner, selectedFloorPiece, projectorRound]);
 
   useEffect(() => {
-    if (
-      shouldResetEndGameConfirm({
-        hasProjectorRound: !!projectorRound,
-        hasRoundDetails: !!roundDetails,
-      })
-    ) {
+    if (projectorRound || roundDetails) {
       setConfirmEndGame(false);
     }
   }, [projectorRound, roundDetails]);

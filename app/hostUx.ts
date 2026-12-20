@@ -38,18 +38,14 @@ export function getPresenterPhase({
   return "Setup";
 }
 
-export function parseStoredObject(raw: string | null): unknown {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
 export function isStoredObject(raw: string | null): boolean {
-  const parsed = parseStoredObject(raw);
-  return parsed != null && typeof parsed === "object";
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed != null && typeof parsed === "object";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -68,8 +64,9 @@ export function shouldAcceptRoundExample({
   return hasStoredRound;
 }
 
-export function isBlankWindowHref(href: string | null | undefined): boolean {
-  return !href || href === "about:blank";
+/** Cancel Duel in demo mode must stop `/demo`; a live game only returns to the floor. */
+export function shouldCloseDemoOnCancel(hasLiveGame: boolean): boolean {
+  return !hasLiveGame;
 }
 
 export function isProjectorHref(href: string | null | undefined): boolean {
@@ -82,27 +79,6 @@ export function isProjectorHref(href: string | null | undefined): boolean {
   } catch {
     return href.includes("/projector");
   }
-}
-
-export type ProjectorOpenAction = "focus" | "navigate" | "blocked";
-
-/**
- * Reopening the audience screen must not reload an already-open /projector
- * window, or in-memory duel timers and the current clue reset.
- */
-export function decideProjectorOpenAction({
-  popupBlocked,
-  savedHandleOpen,
-  probeHref,
-}: {
-  popupBlocked: boolean;
-  savedHandleOpen: boolean;
-  probeHref: string | null;
-}): ProjectorOpenAction {
-  if (popupBlocked) return "blocked";
-  if (savedHandleOpen) return "focus";
-  if (isProjectorHref(probeHref)) return "focus";
-  return "navigate";
 }
 
 export function pendingDuelBannerText({
@@ -119,36 +95,6 @@ export function pendingDuelBannerText({
   }
 
   return `Duel ready: ${challengerName} vs ${defenderName}. Open Projector to run the audience screen, or click Cancel Duel / Back to Floor.`;
-}
-
-export function shouldClearPostDuelWinner({
-  postDuelWinner,
-  selectedPerson,
-  hasProjectorRound,
-  awaitingWinnerSelect = false,
-}: {
-  postDuelWinner: string | null;
-  selectedPerson: string | null;
-  hasProjectorRound: boolean;
-  awaitingWinnerSelect?: boolean;
-}): boolean {
-  if (!postDuelWinner) return false;
-  if (hasProjectorRound) return true;
-  if (awaitingWinnerSelect) {
-    return false;
-  }
-  if (!selectedPerson) return true;
-  return selectedPerson !== postDuelWinner;
-}
-
-export function shouldResetEndGameConfirm({
-  hasProjectorRound,
-  hasRoundDetails,
-}: {
-  hasProjectorRound: boolean;
-  hasRoundDetails: boolean;
-}): boolean {
-  return hasProjectorRound || hasRoundDetails;
 }
 
 export const POPUP_BLOCKED_NOTICE =
