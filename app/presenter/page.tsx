@@ -178,6 +178,12 @@ export default function PresenterPage({
       return;
     }
 
+    // The empty-URL probe creates a blank tab when no projector exists.
+    // Close it so the real open can use popup window features.
+    if (!probed.closed) {
+      probed.close();
+    }
+
     const newWindow = window.open("/projector", "projector", "fullscreen=yes");
     if (!newWindow) {
       setPopupBlocked(true);
