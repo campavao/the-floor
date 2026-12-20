@@ -4,6 +4,7 @@ import Script from "next/script";
 import "./globals.css";
 import { Analytics } from "@vercel/analytics/next";
 import BuyMeACoffeeButton from "./components/BuyMeACoffeeButton";
+import SiteNav from "./components/SiteNav";
 const montserrat = Montserrat({
   variable: "--font-montserrat",
   subsets: ["latin"],
@@ -142,6 +143,7 @@ export default function RootLayout({
           strategy="beforeInteractive"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
+        <SiteNav />
         {children}
         <BuyMeACoffeeButton />
         <Analytics />

@@ -137,6 +137,7 @@ export default function Round({
 
       channel().postMessage({
         type: PRESENTER_MESSAGE_TYPE.END_ROUND,
+        winner: winner.person,
       });
     },
     [
@@ -280,6 +281,11 @@ export default function Round({
           break;
         case PROJECTOR_MESSAGE_TYPE.REVEAL_ROUND:
           handlers.current.onReveal();
+          break;
+        case PROJECTOR_MESSAGE_TYPE.CANCEL_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.RANDOMIZER:
+        case PROJECTOR_MESSAGE_TYPE.GO_BACK_TO_FLOOR:
+        case PROJECTOR_MESSAGE_TYPE.RESTART:
           break;
         default:
           console.warn("Unknown message type", event.data.type);
