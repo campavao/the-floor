@@ -157,9 +157,11 @@ export default function PresenterPage({
       return;
     }
 
-    // Empty URL looks up the named window without navigating it. A later
-    // window.open("/projector", "projector") would reload an in-progress duel.
-    const probed = window.open("", "projector");
+    // Empty URL looks up the named window without navigating it. Use the same
+    // popup features as a fresh open so a missing projector is not created as
+    // a tab. A later window.open("/projector", "projector") would reload an
+    // in-progress duel.
+    const probed = window.open("", "projector", "fullscreen=yes");
     const action = decideProjectorOpenAction({
       popupBlocked: !probed,
       savedHandleOpen: false,
@@ -178,20 +180,9 @@ export default function PresenterPage({
       return;
     }
 
-    // The empty-URL probe creates a blank tab when no projector exists.
-    // Close it so the real open can use popup window features.
-    if (!probed.closed) {
-      probed.close();
-    }
-
-    const newWindow = window.open("/projector", "projector", "fullscreen=yes");
-    if (!newWindow) {
-      setPopupBlocked(true);
-      return;
-    }
-
-    newWindow.focus();
-    setProjectorWindow(newWindow);
+    probed.location.href = "/projector";
+    probed.focus();
+    setProjectorWindow(probed);
     setPopupBlocked(false);
   };
 
