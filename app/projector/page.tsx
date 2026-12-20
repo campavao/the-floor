@@ -36,15 +36,18 @@ export function Projector() {
 
   const [gameDetails, setGameDetails, removeGameDetails] = useLocalStorage<
     GameDetails | undefined
-  >("the-floor-data", undefined);
+  >("the-floor-data", undefined, { initializeWithValue: false });
 
   const [selectedFloorPiece, setSelectedFloorPiece] = useLocalStorage<
     FloorData | undefined
-  >("the-floor-selected-floor-piece", undefined);
+  >("the-floor-selected-floor-piece", undefined, {
+    initializeWithValue: false,
+  });
 
   const [round, setRound] = useLocalStorage<Round | undefined>(
     "the-floor-round",
-    undefined
+    undefined,
+    { initializeWithValue: false }
   );
 
   const inPlay = useMemo(
@@ -147,6 +150,11 @@ export function Projector() {
           break;
         case PROJECTOR_MESSAGE_TYPE.CANCEL_ROUND:
           setRound(undefined);
+          break;
+        case PROJECTOR_MESSAGE_TYPE.START_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.FINISH_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.PASS_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.REVEAL_ROUND:
           break;
         default:
           console.warn("Unknown message type", event.data.type);
@@ -258,6 +266,15 @@ export function Projector() {
     }
   }, [whoIsRemaining]);
 
+  // Don't render until after hydration to avoid mismatch
+  if (!mounted) {
+    return (
+      <FloorPageLayout>
+        <div className="grid grid-cols-4 grid-rows-10 h-full p-20 w-full" />
+      </FloorPageLayout>
+    );
+  }
+
   if (!gameDetails) {
     return (
       <FloorPageLayout>
@@ -272,15 +289,6 @@ export function Projector() {
             Go Back
           </FloorButton>
         </div>
-      </FloorPageLayout>
-    );
-  }
-
-  // Don't render until after hydration to avoid mismatch
-  if (!mounted) {
-    return (
-      <FloorPageLayout>
-        <div className="grid grid-cols-4 grid-rows-10 h-full p-20 w-full" />
       </FloorPageLayout>
     );
   }

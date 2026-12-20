@@ -55,16 +55,20 @@ export default function PresenterPage({
   const [gameDetails, setGameDetails] = useState<GameDetails | undefined>(
     undefined
   );
+  const [mounted, setMounted] = useState(false);
   const [liveGameDetails, setLiveGameDetails] = useLocalStorage<
     GameDetails | undefined
-  >("the-floor-data", undefined);
+  >("the-floor-data", undefined, { initializeWithValue: false });
   const [selectedFloorPiece, setSelectedFloorPiece, removeSelectedFloorPiece] =
     useLocalStorage<FloorData | undefined>(
       "the-floor-selected-floor-piece",
-      undefined
+      undefined,
+      { initializeWithValue: false }
     );
   const [projectorRound, setProjectorRound, removeProjectorRound] =
-    useLocalStorage<FloorRound | undefined>("the-floor-round", undefined);
+    useLocalStorage<FloorRound | undefined>("the-floor-round", undefined, {
+      initializeWithValue: false,
+    });
   const [hasResumedLiveGame, setHasResumedLiveGame] = useState(false);
   const [postDuelWinner, setPostDuelWinner] = useState<string | null>(null);
   const [confirmEndGame, setConfirmEndGame] = useState(false);
@@ -126,13 +130,20 @@ export default function PresenterPage({
 
   const openProjector = () => {
     const newWindow = window.open("/projector", "projector", "fullscreen=yes");
-    if (newWindow) {
-      if (projectorWindow) {
-        projectorWindow.close();
-      }
+    if (!newWindow) return;
 
-      setProjectorWindow(newWindow);
+    // window.open with the same name returns the existing projector. Closing
+    // that handle would shut the audience screen we just tried to reopen.
+    if (
+      projectorWindow &&
+      projectorWindow !== newWindow &&
+      !projectorWindow.closed
+    ) {
+      projectorWindow.close();
     }
+
+    newWindow.focus();
+    setProjectorWindow(newWindow);
   };
 
   const triggerStartDemoRound = () => {
@@ -245,6 +256,10 @@ export default function PresenterPage({
   );
 
   useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
     const channel = new BroadcastChannel("the-floor-presenter");
     channel.addEventListener("message", (event) => {
       switch (event.data.type) {
@@ -324,6 +339,15 @@ export default function PresenterPage({
       window.removeEventListener("keydown", handleKeyPress);
     };
   }, [roundDetails]);
+
+  if (!mounted) {
+    return (
+      <FloorPageLayout>
+        {presenterStatusBar}
+        <div className="p-8 md:p-20" />
+      </FloorPageLayout>
+    );
+  }
 
   // GAME SETUP
   if (gameDetails) {
@@ -621,6 +645,7 @@ export default function PresenterPage({
                 }
                 setLiveGameDetails(gameDetails);
                 setGameDetails(undefined);
+                setHasResumedLiveGame(true);
                 openProjector();
               }}
               disabled={gameDetails.data.length === 0}
@@ -821,7 +846,7 @@ export default function PresenterPage({
 
             {roundDetails.category && (
               <div
-                className="text-lg text-white max-h-[45vh] bg-gray-900/50 p-6 rounded-lg border-2 border-[#00d4ff]"
+                className="text-lg text-white min-h-[240px] max-h-[45vh] bg-gray-900/50 p-6 rounded-lg border-2 border-[#00d4ff]"
                 style={{ boxShadow: "0 0 20px rgba(0, 212, 255, 0.2)" }}
               >
                 <RoundDisplay
