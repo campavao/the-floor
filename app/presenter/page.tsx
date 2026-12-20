@@ -356,17 +356,18 @@ export default function PresenterPage({
       return;
     }
 
-    if (projectorRound) {
-      awaitingWinnerSelectRef.current = false;
-      setPostDuelWinner(null);
+    // Force Win can land before the projector clears the stored round and
+    // writes the winner as selected. Don't treat that leftover round as a
+    // new challenge.
+    if (awaitingWinnerSelectRef.current) {
+      if (selectedFloorPiece?.person === postDuelWinner && !projectorRound) {
+        awaitingWinnerSelectRef.current = false;
+      }
       return;
     }
 
-    // Force Win can land before the projector writes the winner as selected.
-    if (awaitingWinnerSelectRef.current) {
-      if (selectedFloorPiece?.person === postDuelWinner) {
-        awaitingWinnerSelectRef.current = false;
-      }
+    if (projectorRound) {
+      setPostDuelWinner(null);
       return;
     }
 
