@@ -17,6 +17,12 @@ import { useLocalStorage } from "usehooks-ts";
 import confetti from "canvas-confetti";
 import FloorPageLayout from "../components/FloorPageLayout";
 import FloorButton from "../components/FloorButton";
+import {
+  getHighlightedCategoriesForSelection,
+  isSameFloorPiece,
+  resolveFloorClick,
+} from "../floorBoard";
+import { useProjectorHeartbeat } from "../hooks/useProjectorPresence";
 
 interface Round {
   category: CategoryId;
@@ -26,18 +32,22 @@ interface Round {
 
 export function Projector() {
   const [mounted, setMounted] = useState(false);
+  useProjectorHeartbeat();
 
   const [gameDetails, setGameDetails, removeGameDetails] = useLocalStorage<
     GameDetails | undefined
-  >("the-floor-data", undefined);
+  >("the-floor-data", undefined, { initializeWithValue: false });
 
   const [selectedFloorPiece, setSelectedFloorPiece] = useLocalStorage<
     FloorData | undefined
-  >("the-floor-selected-floor-piece", undefined);
+  >("the-floor-selected-floor-piece", undefined, {
+    initializeWithValue: false,
+  });
 
   const [round, setRound] = useLocalStorage<Round | undefined>(
     "the-floor-round",
-    undefined
+    undefined,
+    { initializeWithValue: false }
   );
 
   const inPlay = useMemo(
@@ -138,6 +148,15 @@ export function Projector() {
         case PROJECTOR_MESSAGE_TYPE.RESTART:
           onRestart();
           break;
+        case PROJECTOR_MESSAGE_TYPE.CANCEL_ROUND:
+          setRound(undefined);
+          break;
+        case PROJECTOR_MESSAGE_TYPE.START_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.FINISH_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.PASS_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.REVEAL_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.REQUEST_ROUND_STATE:
+          break;
         default:
           console.warn("Unknown message type", event.data.type);
           break;
@@ -155,36 +174,16 @@ export function Projector() {
 
       channel.close();
     };
-  }, [onRestart, onRandomize]);
+  }, [onRestart, onRandomize, setRound, setSelectedFloorPiece]);
 
-  const highlightedFloorPieceCategories = useMemo(() => {
-    const allSelectedFloorPieces =
-      gameDetails?.data
-        ?.map((piece: FloorData, index: number) => {
-          const isSameCategory =
-            piece.category === selectedFloorPiece?.category;
-          const isSamePerson = piece.person === selectedFloorPiece?.person;
-          const isValid = isSameCategory && isSamePerson;
-
-          return isValid ? index : null;
-        })
-        .filter((index) => index != null) ?? [];
-
-    if (allSelectedFloorPieces.length === 0) return [];
-
-    const highlightedFloorPieceCategories = allSelectedFloorPieces
-      .flatMap((index) =>
-        getHighlightedFloorPieceCategories(
-          index,
-          selectedFloorPiece?.person ?? "",
-          gameDetails?.data ?? []
-        )
-      )
-      // Filter out selected piece if it's in the highlighted categories
-      .filter((category) => category !== selectedFloorPiece?.category);
-
-    return highlightedFloorPieceCategories;
-  }, [selectedFloorPiece, gameDetails]);
+  const highlightedFloorPieceCategories = useMemo(
+    () =>
+      getHighlightedCategoriesForSelection(
+        selectedFloorPiece,
+        gameDetails?.data ?? []
+      ),
+    [selectedFloorPiece, gameDetails]
+  );
 
   const onSelectOrMerge = (
     winner: FloorData,
@@ -229,18 +228,22 @@ export function Projector() {
 
   const onStartRound = useCallback(
     (floorPiece: FloorData) => {
-      if (selectedFloorPiece == null) {
-        setSelectedFloorPiece(floorPiece);
+      const result = resolveFloorClick(
+        floorPiece,
+        selectedFloorPiece,
+        gameDetails?.data ?? []
+      );
+
+      if (result.type === "select") {
+        setSelectedFloorPiece(result.piece);
         return;
       }
 
-      setRound({
-        category: floorPiece.category,
-        challenger: selectedFloorPiece,
-        defender: floorPiece,
-      });
+      if (result.type === "challenge") {
+        setRound(result.round);
+      }
     },
-    [selectedFloorPiece, setSelectedFloorPiece, setRound]
+    [gameDetails?.data, selectedFloorPiece, setSelectedFloorPiece, setRound]
   );
 
   const whoIsRemaining = useMemo(
@@ -264,6 +267,15 @@ export function Projector() {
     }
   }, [whoIsRemaining]);
 
+  // Don't render until after hydration to avoid mismatch
+  if (!mounted) {
+    return (
+      <FloorPageLayout>
+        <div className="grid grid-cols-4 grid-rows-10 h-full p-20 w-full" />
+      </FloorPageLayout>
+    );
+  }
+
   if (!gameDetails) {
     return (
       <FloorPageLayout>
@@ -278,15 +290,6 @@ export function Projector() {
             Go Back
           </FloorButton>
         </div>
-      </FloorPageLayout>
-    );
-  }
-
-  // Don't render until after hydration to avoid mismatch
-  if (!mounted) {
-    return (
-      <FloorPageLayout>
-        <div className="grid grid-cols-4 grid-rows-10 h-full p-20 w-full" />
       </FloorPageLayout>
     );
   }
@@ -316,9 +319,10 @@ export function Projector() {
     <FloorPageLayout>
       <div className="grid grid-cols-4 grid-rows-9 h-full p-20 w-full">
         {gameDetails?.data?.map((floorPiece: FloorData, index: number) => {
-          const isSameCategoryAndPerson =
-            selectedFloorPiece?.category === floorPiece.category &&
-            selectedFloorPiece?.person === floorPiece.person;
+          const isSameCategoryAndPerson = isSameFloorPiece(
+            selectedFloorPiece,
+            floorPiece
+          );
 
           const isHighlighted = highlightedFloorPieceCategories.includes(
             floorPiece.category
@@ -390,42 +394,6 @@ function FloorPiece({
     </button>
   );
 }
-
-const getHighlightedFloorPieceCategories = (
-  selectedIndex: number,
-  selectedPerson: string,
-  floorPieces: FloorData[]
-): string[] => {
-  if (selectedIndex === -1) return [];
-
-  const COLS = 4;
-  const adjacentIndices: number[] = [];
-
-  // Above
-  if (selectedIndex >= COLS) {
-    adjacentIndices.push(selectedIndex - COLS);
-  }
-
-  // Below
-  if (selectedIndex < floorPieces.length - COLS) {
-    adjacentIndices.push(selectedIndex + COLS);
-  }
-
-  // Left (check we're not on the left edge)
-  if (selectedIndex % COLS !== 0) {
-    adjacentIndices.push(selectedIndex - 1);
-  }
-
-  // Right (check we're not on the right edge)
-  if (selectedIndex % COLS !== COLS - 1) {
-    adjacentIndices.push(selectedIndex + 1);
-  }
-
-  return adjacentIndices
-    .filter((index) => floorPieces[index]?.person !== selectedPerson)
-    .map((index) => floorPieces[index])
-    .map((piece) => piece?.category);
-};
 
 export default function ProjectorPage({ params }: { params: Promise<any> }) {
   return (

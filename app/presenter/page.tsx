@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CategoryId, FloorData, GameDetails } from "../data";
 import {
   categoryDisplayName,
@@ -12,8 +12,21 @@ import { useCommunityCategories } from "../categories/useCommunityCategories";
 import { REVEAL_STATE, RoundDisplay } from "../projector/round";
 import FloorButton from "../components/FloorButton";
 import FloorPageLayout from "../components/FloorPageLayout";
+import PresenterMiniBoard from "../components/PresenterMiniBoard";
+import PresenterStatusBar from "../components/PresenterStatusBar";
 import { useLocalStorage } from "usehooks-ts";
 import Link from "next/link";
+import { resolveFloorClick, type FloorRound } from "../floorBoard";
+import {
+  getPresenterPhase,
+  isProjectorHref,
+  isStoredObject,
+  pendingDuelBannerText,
+  postDuelBannerText,
+  shouldAcceptRoundExample,
+  shouldCloseDemoOnCancel,
+} from "../hostUx";
+import { useProjectorPresence } from "../hooks/useProjectorPresence";
 
 export enum PROJECTOR_MESSAGE_TYPE {
   RANDOMIZER = "RANDOMIZER",
@@ -23,6 +36,8 @@ export enum PROJECTOR_MESSAGE_TYPE {
   FINISH_ROUND = "FINISH_ROUND",
   PASS_ROUND = "PASS_ROUND",
   REVEAL_ROUND = "REVEAL_ROUND",
+  CANCEL_ROUND = "CANCEL_ROUND",
+  REQUEST_ROUND_STATE = "REQUEST_ROUND_STATE",
 }
 
 export enum PRESENTER_MESSAGE_TYPE {
@@ -49,10 +64,26 @@ export default function PresenterPage({
   const [gameDetails, setGameDetails] = useState<GameDetails | undefined>(
     undefined
   );
+  const [mounted, setMounted] = useState(false);
   const [liveGameDetails, setLiveGameDetails] = useLocalStorage<
     GameDetails | undefined
-  >("the-floor-data", undefined);
+  >("the-floor-data", undefined, { initializeWithValue: false });
+  const [selectedFloorPiece, setSelectedFloorPiece, removeSelectedFloorPiece] =
+    useLocalStorage<FloorData | undefined>(
+      "the-floor-selected-floor-piece",
+      undefined,
+      { initializeWithValue: false }
+    );
+  const [projectorRound, setProjectorRound, removeProjectorRound] =
+    useLocalStorage<FloorRound | undefined>("the-floor-round", undefined, {
+      initializeWithValue: false,
+    });
   const [hasResumedLiveGame, setHasResumedLiveGame] = useState(false);
+  const [postDuelWinner, setPostDuelWinner] = useState<string | null>(null);
+  const [confirmEndGame, setConfirmEndGame] = useState(false);
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const awaitingWinnerSelectRef = useRef(false);
+  const projectorConnected = useProjectorPresence();
 
   // Game setup state
   const [searchQuery, setSearchQuery] = useState("");
@@ -109,14 +140,33 @@ export default function PresenterPage({
   const channel = new BroadcastChannel("the-floor-projector");
 
   const openProjector = () => {
-    const newWindow = window.open("/projector", "projector", "fullscreen=yes");
-    if (newWindow) {
-      if (projectorWindow) {
-        projectorWindow.close();
-      }
-
-      setProjectorWindow(newWindow);
+    if (projectorWindow && !projectorWindow.closed) {
+      projectorWindow.focus();
+      setPopupBlocked(false);
+      return;
     }
+
+    // Empty URL finds an already-open named window without reloading a duel.
+    const popup = window.open("", "projector", "fullscreen=yes");
+    if (!popup) {
+      setPopupBlocked(true);
+      return;
+    }
+
+    let href = "";
+    try {
+      href = popup.location.href;
+    } catch {
+      href = "";
+    }
+
+    if (!isProjectorHref(href)) {
+      popup.location.href = "/projector";
+    }
+
+    popup.focus();
+    setProjectorWindow(popup);
+    setPopupBlocked(false);
   };
 
   const triggerStartDemoRound = () => {
@@ -128,21 +178,72 @@ export default function PresenterPage({
 
     setDemoDetails(undefined);
 
-    if (newWindow) {
-      if (projectorWindow) {
-        projectorWindow.close();
-      }
-
-      setProjectorWindow(newWindow);
+    if (!newWindow) {
+      setPopupBlocked(true);
+      return;
     }
+
+    if (projectorWindow && projectorWindow !== newWindow) {
+      projectorWindow.close();
+    }
+
+    setProjectorWindow(newWindow);
+    setPopupBlocked(false);
   };
 
   const triggerRandomizer = () => {
     channel.postMessage({ type: PROJECTOR_MESSAGE_TYPE.RANDOMIZER });
+    setPostDuelWinner(null);
   };
 
   const triggerGoBackToFloor = () => {
     channel.postMessage({ type: PROJECTOR_MESSAGE_TYPE.GO_BACK_TO_FLOOR });
+    removeSelectedFloorPiece();
+    setPostDuelWinner(null);
+  };
+
+  const triggerCancelRound = () => {
+    channel.postMessage({ type: PROJECTOR_MESSAGE_TYPE.CANCEL_ROUND });
+    removeProjectorRound();
+    setRoundDetails(undefined);
+
+    if (shouldCloseDemoOnCancel(!!liveGameDetails)) {
+      projectorWindow?.close();
+      setProjectorWindow(null);
+    }
+  };
+
+  const handleMiniBoardSelect = (piece: FloorData) => {
+    if (!liveGameDetails) return;
+
+    const result = resolveFloorClick(
+      piece,
+      selectedFloorPiece,
+      liveGameDetails.data
+    );
+
+    if (result.type === "select") {
+      setSelectedFloorPiece(result.piece);
+      setPostDuelWinner(null);
+      return;
+    }
+
+    if (result.type === "challenge") {
+      setProjectorRound(result.round);
+      setPostDuelWinner(null);
+    }
+  };
+
+  const handleEndGame = () => {
+    triggerRestart();
+    setLiveGameDetails(undefined);
+    removeSelectedFloorPiece();
+    removeProjectorRound();
+    setHasResumedLiveGame(false);
+    setPostDuelWinner(null);
+    awaitingWinnerSelectRef.current = false;
+    setConfirmEndGame(false);
+    setRoundDetails(undefined);
   };
 
   const triggerStartRound = () => {
@@ -156,6 +257,13 @@ export default function PresenterPage({
     });
 
     setRoundDetails(undefined);
+    if (forceWin === "challenger") {
+      awaitingWinnerSelectRef.current = true;
+      setPostDuelWinner(roundDetails?.challenger.person ?? null);
+    } else if (forceWin === "defender") {
+      awaitingWinnerSelectRef.current = true;
+      setPostDuelWinner(roundDetails?.defender.person ?? null);
+    }
   };
 
   const triggerPassRound = () => {
@@ -170,11 +278,41 @@ export default function PresenterPage({
     channel.postMessage({ type: PROJECTOR_MESSAGE_TYPE.RESTART });
   };
 
+  const presenterPhase = getPresenterPhase({
+    roundActive: !!roundDetails || !!projectorRound,
+    liveGameActive: !!liveGameDetails,
+  });
+
+  const presenterStatusBar = (
+    <PresenterStatusBar
+      phase={presenterPhase}
+      projectorConnected={projectorConnected}
+      popupBlocked={popupBlocked}
+      onOpenProjector={openProjector}
+    />
+  );
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   useEffect(() => {
     const channel = new BroadcastChannel("the-floor-presenter");
     channel.addEventListener("message", (event) => {
       switch (event.data.type) {
-        case PRESENTER_MESSAGE_TYPE.SET_CURRENT_ROUND_EXAMPLE:
+        case PRESENTER_MESSAGE_TYPE.SET_CURRENT_ROUND_EXAMPLE: {
+          const hasLiveGame = isStoredObject(
+            window.localStorage.getItem("the-floor-data")
+          );
+          const hasStoredRound = isStoredObject(
+            window.localStorage.getItem("the-floor-round")
+          );
+          if (!shouldAcceptRoundExample({ hasLiveGame, hasStoredRound })) {
+            break;
+          }
+          if (hasLiveGame) {
+            setHasResumedLiveGame(true);
+          }
           setRoundDetails({
             category: event.data.category,
             challenger: event.data.challenger,
@@ -184,8 +322,13 @@ export default function PresenterPage({
             example: event.data.example,
           });
           break;
+        }
         case PRESENTER_MESSAGE_TYPE.END_ROUND:
           setRoundDetails(undefined);
+          if (typeof event.data.winner === "string") {
+            awaitingWinnerSelectRef.current = true;
+            setPostDuelWinner(event.data.winner);
+          }
           break;
         default:
           console.warn("Unknown message type", event.data.type);
@@ -197,6 +340,47 @@ export default function PresenterPage({
       channel.close();
     };
   }, []);
+
+  useEffect(() => {
+    if (!mounted) return;
+    const projectorChannel = new BroadcastChannel("the-floor-projector");
+    projectorChannel.postMessage({
+      type: PROJECTOR_MESSAGE_TYPE.REQUEST_ROUND_STATE,
+    });
+    projectorChannel.close();
+  }, [mounted, projectorConnected]);
+
+  useEffect(() => {
+    if (!postDuelWinner) {
+      awaitingWinnerSelectRef.current = false;
+      return;
+    }
+
+    // Force Win can land before the projector clears the stored round and
+    // writes the winner as selected. Don't treat that leftover round as a
+    // new challenge.
+    if (awaitingWinnerSelectRef.current) {
+      if (selectedFloorPiece?.person === postDuelWinner && !projectorRound) {
+        awaitingWinnerSelectRef.current = false;
+      }
+      return;
+    }
+
+    if (projectorRound) {
+      setPostDuelWinner(null);
+      return;
+    }
+
+    if (!selectedFloorPiece || selectedFloorPiece.person !== postDuelWinner) {
+      setPostDuelWinner(null);
+    }
+  }, [postDuelWinner, selectedFloorPiece, projectorRound]);
+
+  useEffect(() => {
+    if (projectorRound || roundDetails) {
+      setConfirmEndGame(false);
+    }
+  }, [projectorRound, roundDetails]);
 
   useEffect(() => {
     const handleKeyPress = (event: KeyboardEvent) => {
@@ -237,6 +421,15 @@ export default function PresenterPage({
       window.removeEventListener("keydown", handleKeyPress);
     };
   }, [roundDetails]);
+
+  if (!mounted) {
+    return (
+      <FloorPageLayout>
+        {presenterStatusBar}
+        <div className="p-8 md:p-20" />
+      </FloorPageLayout>
+    );
+  }
 
   // GAME SETUP
   if (gameDetails) {
@@ -333,6 +526,7 @@ export default function PresenterPage({
 
     return (
       <FloorPageLayout>
+        {presenterStatusBar}
         <div className="p-8 md:p-20 flex flex-col gap-6 w-full max-w-7xl mx-auto">
           <h3
             className="text-4xl font-bold mb-4 glow-text"
@@ -533,6 +727,7 @@ export default function PresenterPage({
                 }
                 setLiveGameDetails(gameDetails);
                 setGameDetails(undefined);
+                setHasResumedLiveGame(true);
                 openProjector();
               }}
               disabled={gameDetails.data.length === 0}
@@ -549,6 +744,7 @@ export default function PresenterPage({
   if (demoDetails) {
     return (
       <FloorPageLayout>
+        {presenterStatusBar}
         <div className="p-8 md:p-20 flex flex-col gap-6">
           <h3
             className="text-4xl font-bold mb-6 glow-text"
@@ -601,6 +797,7 @@ export default function PresenterPage({
   if (roundDetails) {
     return (
       <FloorPageLayout>
+        {presenterStatusBar}
         <div className="p-8 md:p-20 flex flex-col gap-6">
           <h3
             className="text-4xl font-bold mb-6 glow-text"
@@ -609,6 +806,15 @@ export default function PresenterPage({
             Round Details
           </h3>
           {desktopPlayWarning}
+          <div className="flex flex-col sm:flex-row gap-4">
+            <FloorButton
+              variant="rectangular"
+              className="cursor-pointer font-bold text-lg"
+              onClick={() => triggerCancelRound()}
+            >
+              Cancel Duel / Back to Floor
+            </FloorButton>
+          </div>
           <div className="flex flex-col md:flex-row gap-4 mb-6">
             {roundDetails.roundState === REVEAL_STATE.NOT_STARTED && (
               <FloorButton
@@ -722,7 +928,7 @@ export default function PresenterPage({
 
             {roundDetails.category && (
               <div
-                className="text-lg text-white max-h-[45vh] bg-gray-900/50 p-6 rounded-lg border-2 border-[#00d4ff]"
+                className="text-lg text-white min-h-[240px] max-h-[45vh] bg-gray-900/50 p-6 rounded-lg border-2 border-[#00d4ff]"
                 style={{ boxShadow: "0 0 20px rgba(0, 212, 255, 0.2)" }}
               >
                 <RoundDisplay
@@ -741,6 +947,7 @@ export default function PresenterPage({
     const players = liveGameDetails.data;
     return (
       <FloorPageLayout>
+        {presenterStatusBar}
         <div className="p-8 md:p-20 flex flex-col gap-6 max-w-3xl mx-auto">
           <h3
             className="text-4xl font-bold mb-2 glow-text"
@@ -768,7 +975,10 @@ export default function PresenterPage({
             <FloorButton
               variant="rectangular"
               className="font-semibold"
-              onClick={() => setHasResumedLiveGame(true)}
+              onClick={() => {
+                setHasResumedLiveGame(true);
+                openProjector();
+              }}
             >
               Resume Game
             </FloorButton>
@@ -778,6 +988,8 @@ export default function PresenterPage({
               onClick={() => {
                 triggerRestart();
                 setLiveGameDetails(undefined);
+                removeSelectedFloorPiece();
+                removeProjectorRound();
               }}
             >
               Start New Game
@@ -791,7 +1003,8 @@ export default function PresenterPage({
   if (liveGameDetails) {
     return (
       <FloorPageLayout>
-        <div className="p-8 md:p-20 flex flex-col gap-6">
+        {presenterStatusBar}
+        <div className="p-8 md:p-20 flex flex-col gap-6 w-full max-w-7xl mx-auto">
           <h3
             className="text-4xl font-bold mb-6 glow-text"
             style={{ color: "#00d4ff" }}
@@ -799,6 +1012,70 @@ export default function PresenterPage({
             Live Game Details
           </h3>
           {desktopPlayWarning}
+          {postDuelWinner && (
+            <div
+              className="w-full bg-gray-900/50 border-2 border-[#00d4ff] rounded-lg p-4 text-white"
+              style={{ boxShadow: "0 0 20px rgba(0, 212, 255, 0.2)" }}
+            >
+              <p className="font-semibold">{postDuelBannerText(postDuelWinner)}</p>
+            </div>
+          )}
+          {!postDuelWinner && selectedFloorPiece && (
+            <div
+              className="w-full bg-gray-900/50 border-2 border-[#00d4ff] rounded-lg p-4 text-white"
+              style={{ boxShadow: "0 0 20px rgba(0, 212, 255, 0.2)" }}
+            >
+              <p className="font-semibold">
+                {selectedFloorPiece.person} is selected. Click a highlighted
+                neighbor to challenge, or click Go Back to Floor.
+              </p>
+            </div>
+          )}
+          {projectorRound && !roundDetails && (
+            <div
+              className="w-full bg-gray-900/50 border-2 border-[#00d4ff] rounded-lg p-4 text-white"
+              style={{ boxShadow: "0 0 20px rgba(0, 212, 255, 0.2)" }}
+            >
+              <p className="font-semibold">
+                {pendingDuelBannerText({
+                  challengerName: projectorRound.challenger.person,
+                  defenderName: projectorRound.defender.person,
+                  projectorConnected,
+                })}
+              </p>
+              <div className="mt-4">
+                <FloorButton
+                  variant="rectangular"
+                  className="cursor-pointer font-bold text-lg"
+                  onClick={() => triggerCancelRound()}
+                >
+                  Cancel Duel / Back to Floor
+                </FloorButton>
+              </div>
+            </div>
+          )}
+          {!projectorConnected && (
+            <div
+              className="w-full bg-yellow-500/10 border-2 border-yellow-400/80 rounded-lg p-4 text-yellow-100"
+              style={{ boxShadow: "0 0 20px rgba(234, 179, 8, 0.15)" }}
+            >
+              <p className="font-bold">Audience Screen is not open.</p>
+              <p className="text-sm text-yellow-100/90 mt-1">
+                Open the projector window so the room can see the floor and
+                duels. You can still run the game from this Host Controls
+                screen.
+              </p>
+            </div>
+          )}
+          <PresenterMiniBoard
+            pieces={liveGameDetails.data}
+            selectedFloorPiece={selectedFloorPiece}
+            categoryName={(category) =>
+              categoryDisplayName(category, communityCategories)
+            }
+            disabled={!!projectorRound}
+            onSelect={handleMiniBoardSelect}
+          />
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
             <FloorButton
               variant="rectangular"
@@ -814,18 +1091,38 @@ export default function PresenterPage({
             >
               Go Back to Floor
             </FloorButton>
-            <FloorButton
-              variant="rectangular"
-              className="font-semibold"
-              onClick={() => {
-                triggerRestart();
-                setLiveGameDetails(undefined);
-                setHasResumedLiveGame(false);
-              }}
-            >
-              End Game
-            </FloorButton>
+            {confirmEndGame ? (
+              <>
+                <FloorButton
+                  variant="rectangular"
+                  className="font-semibold"
+                  onClick={() => handleEndGame()}
+                >
+                  Yes, End Game
+                </FloorButton>
+                <FloorButton
+                  variant="rectangular"
+                  className="font-semibold"
+                  onClick={() => setConfirmEndGame(false)}
+                >
+                  Keep Playing
+                </FloorButton>
+              </>
+            ) : (
+              <FloorButton
+                variant="rectangular"
+                className="font-semibold"
+                onClick={() => setConfirmEndGame(true)}
+              >
+                End Game
+              </FloorButton>
+            )}
           </div>
+          {confirmEndGame && (
+            <p className="text-center text-white/80">
+              End this game and clear the saved board?
+            </p>
+          )}
         </div>
       </FloorPageLayout>
     );
@@ -833,6 +1130,7 @@ export default function PresenterPage({
 
   return (
     <FloorPageLayout>
+      {presenterStatusBar}
       <div className="flex flex-col items-center justify-center gap-6 md:gap-8 p-8 md:p-20">
         {desktopPlayWarning}
         {/* Logo-style title */}
@@ -841,8 +1139,12 @@ export default function PresenterPage({
             THE FLOOR
           </div>
           <div className="text-base sm:text-lg md:text-2xl text-white/80 font-light mt-4">
-            Play The Floor at home
+            Host Controls — play The Floor at home
           </div>
+          <p className="text-sm sm:text-base text-white/70 mt-3">
+            This window is for the host. The Audience Screen opens separately
+            on the TV or projector.
+          </p>
         </div>
 
         {/* Main action button */}
