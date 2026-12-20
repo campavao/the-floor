@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CategoryId, FloorData, GameDetails } from "../data";
 import {
   categoryDisplayName,
@@ -17,7 +17,16 @@ import PresenterStatusBar from "../components/PresenterStatusBar";
 import { useLocalStorage } from "usehooks-ts";
 import Link from "next/link";
 import { resolveFloorClick, type FloorRound } from "../floorBoard";
-import { getPresenterPhase, postDuelBannerText } from "../hostUx";
+import {
+  decideProjectorOpenAction,
+  getPresenterPhase,
+  isStoredObject,
+  pendingDuelBannerText,
+  postDuelBannerText,
+  shouldAcceptRoundExample,
+  shouldClearPostDuelWinner,
+  shouldResetEndGameConfirm,
+} from "../hostUx";
 import { useProjectorPresence } from "../hooks/useProjectorPresence";
 
 export enum PROJECTOR_MESSAGE_TYPE {
@@ -29,6 +38,7 @@ export enum PROJECTOR_MESSAGE_TYPE {
   PASS_ROUND = "PASS_ROUND",
   REVEAL_ROUND = "REVEAL_ROUND",
   CANCEL_ROUND = "CANCEL_ROUND",
+  REQUEST_ROUND_STATE = "REQUEST_ROUND_STATE",
 }
 
 export enum PRESENTER_MESSAGE_TYPE {
@@ -72,6 +82,8 @@ export default function PresenterPage({
   const [hasResumedLiveGame, setHasResumedLiveGame] = useState(false);
   const [postDuelWinner, setPostDuelWinner] = useState<string | null>(null);
   const [confirmEndGame, setConfirmEndGame] = useState(false);
+  const [popupBlocked, setPopupBlocked] = useState(false);
+  const awaitingWinnerSelectRef = useRef(false);
   const projectorConnected = useProjectorPresence();
 
   // Game setup state
@@ -128,22 +140,53 @@ export default function PresenterPage({
 
   const channel = new BroadcastChannel("the-floor-projector");
 
-  const openProjector = () => {
-    const newWindow = window.open("/projector", "projector", "fullscreen=yes");
-    if (!newWindow) return;
+  const readWindowHref = (target: Window | null) => {
+    if (!target || target.closed) return null;
+    try {
+      return target.location.href;
+    } catch {
+      return null;
+    }
+  };
 
-    // window.open with the same name returns the existing projector. Closing
-    // that handle would shut the audience screen we just tried to reopen.
-    if (
-      projectorWindow &&
-      projectorWindow !== newWindow &&
-      !projectorWindow.closed
-    ) {
-      projectorWindow.close();
+  const openProjector = () => {
+    const savedHandleOpen = !!projectorWindow && !projectorWindow.closed;
+    if (savedHandleOpen && projectorWindow) {
+      projectorWindow.focus();
+      setPopupBlocked(false);
+      return;
+    }
+
+    // Empty URL looks up the named window without navigating it. A later
+    // window.open("/projector", "projector") would reload an in-progress duel.
+    const probed = window.open("", "projector");
+    const action = decideProjectorOpenAction({
+      popupBlocked: !probed,
+      savedHandleOpen: false,
+      probeHref: readWindowHref(probed),
+    });
+
+    if (action === "blocked" || !probed) {
+      setPopupBlocked(true);
+      return;
+    }
+
+    if (action === "focus") {
+      probed.focus();
+      setProjectorWindow(probed);
+      setPopupBlocked(false);
+      return;
+    }
+
+    const newWindow = window.open("/projector", "projector", "fullscreen=yes");
+    if (!newWindow) {
+      setPopupBlocked(true);
+      return;
     }
 
     newWindow.focus();
     setProjectorWindow(newWindow);
+    setPopupBlocked(false);
   };
 
   const triggerStartDemoRound = () => {
@@ -155,13 +198,17 @@ export default function PresenterPage({
 
     setDemoDetails(undefined);
 
-    if (newWindow) {
-      if (projectorWindow) {
-        projectorWindow.close();
-      }
-
-      setProjectorWindow(newWindow);
+    if (!newWindow) {
+      setPopupBlocked(true);
+      return;
     }
+
+    if (projectorWindow && projectorWindow !== newWindow) {
+      projectorWindow.close();
+    }
+
+    setProjectorWindow(newWindow);
+    setPopupBlocked(false);
   };
 
   const triggerRandomizer = () => {
@@ -208,6 +255,7 @@ export default function PresenterPage({
     removeProjectorRound();
     setHasResumedLiveGame(false);
     setPostDuelWinner(null);
+    awaitingWinnerSelectRef.current = false;
     setConfirmEndGame(false);
     setRoundDetails(undefined);
   };
@@ -224,8 +272,10 @@ export default function PresenterPage({
 
     setRoundDetails(undefined);
     if (forceWin === "challenger") {
+      awaitingWinnerSelectRef.current = true;
       setPostDuelWinner(roundDetails?.challenger.person ?? null);
     } else if (forceWin === "defender") {
+      awaitingWinnerSelectRef.current = true;
       setPostDuelWinner(roundDetails?.defender.person ?? null);
     }
   };
@@ -243,7 +293,7 @@ export default function PresenterPage({
   };
 
   const presenterPhase = getPresenterPhase({
-    roundActive: !!roundDetails,
+    roundActive: !!roundDetails || !!projectorRound,
     liveGameActive: !!liveGameDetails,
   });
 
@@ -251,6 +301,7 @@ export default function PresenterPage({
     <PresenterStatusBar
       phase={presenterPhase}
       projectorConnected={projectorConnected}
+      popupBlocked={popupBlocked}
       onOpenProjector={openProjector}
     />
   );
@@ -264,14 +315,17 @@ export default function PresenterPage({
     channel.addEventListener("message", (event) => {
       switch (event.data.type) {
         case PRESENTER_MESSAGE_TYPE.SET_CURRENT_ROUND_EXAMPLE: {
-          try {
-            const rawRound = window.localStorage.getItem("the-floor-round");
-            const parsedRound = rawRound ? JSON.parse(rawRound) : null;
-            if (parsedRound == null || typeof parsedRound !== "object") {
-              break;
-            }
-          } catch {
+          const hasLiveGame = isStoredObject(
+            window.localStorage.getItem("the-floor-data")
+          );
+          const hasStoredRound = isStoredObject(
+            window.localStorage.getItem("the-floor-round")
+          );
+          if (!shouldAcceptRoundExample({ hasLiveGame, hasStoredRound })) {
             break;
+          }
+          if (hasLiveGame) {
+            setHasResumedLiveGame(true);
           }
           setRoundDetails({
             category: event.data.category,
@@ -286,6 +340,7 @@ export default function PresenterPage({
         case PRESENTER_MESSAGE_TYPE.END_ROUND:
           setRoundDetails(undefined);
           if (typeof event.data.winner === "string") {
+            awaitingWinnerSelectRef.current = true;
             setPostDuelWinner(event.data.winner);
           }
           break;
@@ -299,6 +354,47 @@ export default function PresenterPage({
       channel.close();
     };
   }, []);
+
+  useEffect(() => {
+    if (!mounted) return;
+    const projectorChannel = new BroadcastChannel("the-floor-projector");
+    projectorChannel.postMessage({
+      type: PROJECTOR_MESSAGE_TYPE.REQUEST_ROUND_STATE,
+    });
+    projectorChannel.close();
+  }, [mounted, projectorConnected]);
+
+  useEffect(() => {
+    if (
+      awaitingWinnerSelectRef.current &&
+      selectedFloorPiece?.person === postDuelWinner
+    ) {
+      awaitingWinnerSelectRef.current = false;
+    }
+
+    if (
+      shouldClearPostDuelWinner({
+        postDuelWinner,
+        selectedPerson: selectedFloorPiece?.person ?? null,
+        hasProjectorRound: !!projectorRound,
+        awaitingWinnerSelect: awaitingWinnerSelectRef.current,
+      })
+    ) {
+      awaitingWinnerSelectRef.current = false;
+      setPostDuelWinner(null);
+    }
+  }, [postDuelWinner, selectedFloorPiece, projectorRound]);
+
+  useEffect(() => {
+    if (
+      shouldResetEndGameConfirm({
+        hasProjectorRound: !!projectorRound,
+        hasRoundDetails: !!roundDetails,
+      })
+    ) {
+      setConfirmEndGame(false);
+    }
+  }, [projectorRound, roundDetails]);
 
   useEffect(() => {
     const handleKeyPress = (event: KeyboardEvent) => {
@@ -955,10 +1051,21 @@ export default function PresenterPage({
               style={{ boxShadow: "0 0 20px rgba(0, 212, 255, 0.2)" }}
             >
               <p className="font-semibold">
-                Duel ready: {projectorRound.challenger.person} vs{" "}
-                {projectorRound.defender.person}. Open Projector to run the
-                audience screen.
+                {pendingDuelBannerText({
+                  challengerName: projectorRound.challenger.person,
+                  defenderName: projectorRound.defender.person,
+                  projectorConnected,
+                })}
               </p>
+              <div className="mt-4">
+                <FloorButton
+                  variant="rectangular"
+                  className="cursor-pointer font-bold text-lg"
+                  onClick={() => triggerCancelRound()}
+                >
+                  Cancel Duel / Back to Floor
+                </FloorButton>
+              </div>
             </div>
           )}
           {!projectorConnected && (

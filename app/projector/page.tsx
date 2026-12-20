@@ -155,6 +155,7 @@ export function Projector() {
         case PROJECTOR_MESSAGE_TYPE.FINISH_ROUND:
         case PROJECTOR_MESSAGE_TYPE.PASS_ROUND:
         case PROJECTOR_MESSAGE_TYPE.REVEAL_ROUND:
+        case PROJECTOR_MESSAGE_TYPE.REQUEST_ROUND_STATE:
           break;
         default:
           console.warn("Unknown message type", event.data.type);

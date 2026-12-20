@@ -2,6 +2,7 @@
 
 import FloorButton from "./FloorButton";
 import {
+  POPUP_BLOCKED_NOTICE,
   projectorButtonLabel,
   projectorStatusLabel,
   type PresenterPhase,
@@ -10,10 +11,12 @@ import {
 export default function PresenterStatusBar({
   phase,
   projectorConnected,
+  popupBlocked = false,
   onOpenProjector,
 }: {
   phase: PresenterPhase;
   projectorConnected: boolean;
+  popupBlocked?: boolean;
   onOpenProjector: () => void;
 }) {
   return (
@@ -23,13 +26,6 @@ export default function PresenterStatusBar({
     >
       <div className="mx-auto flex max-w-7xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span
-            className="font-bold glow-text"
-            style={{ color: "#00d4ff" }}
-          >
-            Host Controls
-          </span>
-          <span className="text-white/40">·</span>
           <span className="text-white">
             Phase: <span className="font-semibold">{phase}</span>
           </span>
@@ -56,6 +52,11 @@ export default function PresenterStatusBar({
           {projectorButtonLabel(projectorConnected)}
         </FloorButton>
       </div>
+      {popupBlocked && (
+        <p className="mx-auto mt-2 max-w-7xl text-sm text-yellow-200">
+          {POPUP_BLOCKED_NOTICE}
+        </p>
+      )}
     </div>
   );
 }

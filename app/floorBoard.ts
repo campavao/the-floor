@@ -70,12 +70,11 @@ export function getHighlightedCategoriesForSelection(
   selectedFloorPiece: FloorData | undefined,
   floorPieces: FloorData[]
 ): string[] {
-  const selectedIndices =
-    floorPieces
-      .map((piece, index) =>
-        isSameFloorPiece(piece, selectedFloorPiece) ? index : null
-      )
-      .filter((index) => index != null) ?? [];
+  const selectedIndices = floorPieces
+    .map((piece, index) =>
+      isSameFloorPiece(piece, selectedFloorPiece) ? index : null
+    )
+    .filter((index): index is number => index != null);
 
   if (selectedIndices.length === 0) return [];
 

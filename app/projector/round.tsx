@@ -94,6 +94,15 @@ export default function Round({
 
   const revealExampleNameRef = useRef(revealExampleName);
   const selectedExampleIndexRef = useRef(selectedExampleIndex);
+  const roundBroadcastRef = useRef({
+    category,
+    example: undefined as ResolvedExample | undefined,
+    selectedExampleIndex,
+    state: revealExampleName,
+    examples: rawExamples,
+    challenger,
+    defender,
+  });
 
   const examples = useMemo(() => {
     if (searchParams.get("debug") === "true") {
@@ -264,7 +273,7 @@ export default function Round({
     // with deps that changed on every example, each advance left another live
     // listener behind, and a single press from the presenter reached all of
     // them at once.
-    const channel = new BroadcastChannel("the-floor-projector");
+    const projectorChannel = new BroadcastChannel("the-floor-projector");
 
     const onMessage = (event: MessageEvent) => {
       switch (event.data.type) {
@@ -282,6 +291,25 @@ export default function Round({
         case PROJECTOR_MESSAGE_TYPE.REVEAL_ROUND:
           handlers.current.onReveal();
           break;
+        case PROJECTOR_MESSAGE_TYPE.REQUEST_ROUND_STATE: {
+          const snapshot = roundBroadcastRef.current;
+          if (!presenterChannelRef.current) {
+            presenterChannelRef.current = new BroadcastChannel(
+              "the-floor-presenter"
+            );
+          }
+          presenterChannelRef.current.postMessage({
+            type: PRESENTER_MESSAGE_TYPE.SET_CURRENT_ROUND_EXAMPLE,
+            category: snapshot.category,
+            example: snapshot.example,
+            selectedExampleIndex: snapshot.selectedExampleIndex,
+            state: snapshot.state,
+            debugExamples: snapshot.examples,
+            challenger: snapshot.challenger,
+            defender: snapshot.defender,
+          });
+          break;
+        }
         case PROJECTOR_MESSAGE_TYPE.CANCEL_ROUND:
         case PROJECTOR_MESSAGE_TYPE.RANDOMIZER:
         case PROJECTOR_MESSAGE_TYPE.GO_BACK_TO_FLOOR:
@@ -293,11 +321,11 @@ export default function Round({
       }
     };
 
-    channel.addEventListener("message", onMessage);
+    projectorChannel.addEventListener("message", onMessage);
 
     return () => {
-      channel.removeEventListener("message", onMessage);
-      channel.close();
+      projectorChannel.removeEventListener("message", onMessage);
+      projectorChannel.close();
     };
   }, []);
 
@@ -307,6 +335,15 @@ export default function Round({
 
   useEffect(() => {
     const example = examples[selectedExampleIndex];
+    roundBroadcastRef.current = {
+      category,
+      example,
+      selectedExampleIndex,
+      state: revealExampleName,
+      examples,
+      challenger,
+      defender,
+    };
     channel().postMessage({
       type: PRESENTER_MESSAGE_TYPE.SET_CURRENT_ROUND_EXAMPLE,
       category,
